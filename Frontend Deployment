@@ -1,0 +1,219 @@
+Frontend Deployment on AWS
+(S3 + CloudFront + Route 53 + ACM)
+________________________________________
+Frontend
+Here we are using 4 AWS services:
+1.	S3 (Amazon Simple Storage Service)
+→ Here we will store the build of our frontend project (HTML, CSS, JS files).
+2.	CloudFront
+→ This will help us host our project globally, provide low latency, and serve the application securely over HTTPS.
+3.	Route 53
+→ This will help us connect our application with a custom domain name.
+4.	ACM (Amazon Certificate Manager)
+→ This will provide us a free HTTPS certificate since we are using AWS services.
+________________________________________
+Example Domain
+For explanation purposes, we are using the domain:
+akash.com
+________________________________________
+Steps
+________________________________________
+Step 1 → Setting up the build of our app
+If we are using applications like React, we first need to generate a production build.
+Run the command:
+npm run build
+This command generates a build folder which contains static files that are ready to be hosted.
+________________________________________
+
+Step 2 → Setting up the S3 bucket (Main bucket only)
+
+Here we will create one S3 bucket, which will store the build of our frontend application.
+Main S3 Bucket
+  •	Bucket name: akash.com
+  •	Enable versioning (recommended)
+  •	Keep Block all public access enabled ->  CloudFront accesses the bucket via OAC, so public access isn’t required.
+  •	Do not enable static website hosting
+This bucket is not accessed directly by users.
+It is used only as storage, and CloudFront will securely access it.
+Upload Build Files
+  •	Upload the entire contents of the build folder into this bucket.
+Note:
+Access to this bucket will be given only to CloudFront using Origin Access Control (OAC), which keeps the bucket private and secure.
+________________________________________
+
+Step 3 → Setting up ACM (HTTPS Certificate)
+This step is required to enable HTTPS for our custom domain.
+Request a Public Certificate
+  •	Open AWS Certificate Manager
+  •	Request a public certificate
+  •	Add domain names:
+    •	akash.com
+    •	www.akash.com
+  •	Choose DNS validation
+  •	Request the certificate
+Validation
+  •	If the domain is already managed in Route 53, AWS can automatically create the required CNAME records.
+  •	Otherwise, the CNAME values provided by ACM must be added manually in Route 53.
+⏳ Certificate validation may take some time.
+________________________________________
+Step 4 → Setting up CloudFront
+  CloudFront is the core service that:
+  •	Serves the frontend globally
+  •	Handles HTTPS
+  •	Handles www and non-www domains
+  •	Helps avoid SEO, authentication, and duplicate content issues
+________________________________________
+Create CloudFront Distribution
+  •	Create a new CloudFront distribution
+  •	Select Pay as you go
+  •	Origin type: Amazon S3
+  •	Origin bucket: akash.com
+________________________________________
+Domain & HTTPS Settings
+  •	Add Alternate Domain Names (CNAMEs):
+  •	akash.com
+  •	www.akash.com
+  •	Select the ACM certificate created for these domains
+  •	Viewer protocol policy: Redirect HTTP to HTTPS
+________________________________________
+
+Handling www → non-www Redirection
+
+By default, CloudFront serves both akash.com and www.akash.com.
+If left like this, both URLs will show the same content, which can cause:
+  •	SEO duplicate content issues
+  •	Authentication and cookie issues
+  •	Analytics data splitting
+
+To avoid this, CloudFront must explicitly handle redirection.
+
+  •	Add a CloudFront Function (Viewer Request)
+  •	The function checks the Host header
+  •	If the request comes to www.akash.com, it:
+    o	Redirects to akash.com
+    o	Returns a 301 (permanent redirect)
+    o	The following function can be used 
+        	function handler(event) {
+        	  var request = event.request;
+        	  var headers = request.headers;
+        	  var host = headers.host.value;
+        	  if (host === "www.akash.com") {
+        	    return {
+        	      statusCode: 301,
+        	      statusDescription: "Moved Permanently",
+        	      headers: {
+        	        location: {
+        	          value: "https://akash.com" + request.uri +
+        	                 (request.querystring ? "?" + request.querystring : "")
+        	        }
+        	      }
+        	    };
+        	  }
+        	  return request;
+        	}
+
+With this in place:
+  •	Only one canonical URL exists
+  •	SEO issues are avoided
+  •	Auth and cookies behave correctly
+________________________________________
+
+SPA (Single Page Application) Issue handle 
+
+We face this issue in application made from react, Vue, angular etc, since they have internal routing, so when the routing happens in the browser it sends the request to the CloudFront which then tires to find the folder with the path name which obviously does not exist so it gives error. So, we do the following setup: -
+  •	Go to CloudFront Distribution → Error Pages
+  •	Add Custom Error Response:
+    o	HTTP Error Code: 404
+    o	Customize Response: Yes
+    o	Response Page Path: /index.html
+    o	HTTP Response Code: 200
+  •	Optionally, do the same for 403 if S3 is blocking access incorrectly.
+
+What happens now
+  •	User visits: akash.com/about-us
+  •	CloudFront checks S3 → 404 (no /about-us file)
+  •	CloudFront returns /index.html instead
+  •	React app loads → React Router reads the URL /about-us → renders the correct page
+
+________________________________________
+
+Step 5 → Setting up Route 53
+Route 53 is used only for DNS resolution, not for redirection logic.
+________________________________________
+Create Hosted Zone
+  •	Domain name: akash.com
+  •	Type: Public hosted zone
+________________________________________
+Records to Add
+1️⃣ Root domain record
+akash.com
+•	Type: A
+•	Alias: Yes
+•	Alias target: CloudFront distribution
+•	Routing policy: Simple
+________________________________________
+2️⃣ WWW domain record
+www.akash.com
+•	Type: A
+•	Alias: Yes
+•	Alias target: Same CloudFront distribution
+•	Routing policy: Simple
+________________________________________
+3️⃣ ACM validation records
+•	Type: CNAME
+•	These records are created automatically by ACM (or added manually if needed)
+•	They are required only for certificate validation
+•	They should not be deleted
+________________________________________
+Final Request Flow
+User
+ → Route 53
+ → CloudFront
+    → (www → non-www redirect)
+    → S3 (private bucket containing build files)
+________________________________________
+
+
+Important Concept: Double S3 Bucket Setup (For Knowledge)
+
+The double-bucket approach is an important concept to understand, even though it is not required when CloudFront is used.
+________________________________________
+Double Bucket Pattern
+  •	akash.com → Main bucket (hosts content)
+  •	www.akash.com → Redirect bucket
+
+In this setup:
+  •	The www bucket enables S3 static website hosting
+  •	It redirects all requests to akash.com
+  •	Both buckets are usually public
+________________________________________
+When This Pattern Is Used
+  •	When CloudFront is NOT used
+  •	When hosting directly using S3 static website hosting
+  •	In simpler or older architectures
+________________________________________
+Why CloudFront Replaces This Pattern
+  •	CloudFront supports HTTPS
+  •	Redirection happens at the edge
+  •	S3 buckets remain private
+  •	Better performance, security, and SEO
+
+________________________________________
+
+Important Concept: Multiple subdomain integration (For Knowledge)
+All the subdomains have their own UI Code so each of them will have their own s3 buckets and their own CloudFront distribution and their own Route 53 record pointing to their own CloudFront. since there is not www issue so no CloudFront function is required 
+
+________________________________________
+
+
+Important Concept: Automatic upload of build in the s3 (For Knowledge)
+We can setup GitHub and Jenkins to automatically create the build and push it in the s3 bucket when ever we push our code to GitHub so that we don’t need to manually upload the build every time. We can also setup this in such a way that this automation works and activates only on the main branch for extra safety   
+
+________________________________________
+
+
+Cost of this setup 
+•	Small personal frontend (single domain): $5–15/month
+•	Medium production site with ~1 TB traffic (domain and subdomains): $80–100/month
+•	Large scale (10+ TB traffic): CloudFront dominates → scale accordingly
+
