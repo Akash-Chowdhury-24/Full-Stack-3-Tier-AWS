@@ -1,0 +1,118 @@
+Backend Deployment on AWS — Serverless and Traditional Options
+This document covers two backend deployment architectures on AWS: 
+1. Serverless (Lambda + API Gateway) 
+2. Traditional (EC2 + ALB + ASG + API Gateway via VPC Link)
+It includes VPC setup, networking, security, and step-by-step deployment instructions.
+________________________________________
+
+1. VPC Setup (Common for Both Options)
+Step 1: Create the VPC
+  •	Custom VPC CIDR: 10.0.0.0/16
+Step 2: Create Subnets
+  Subnet Type	Purpose	Example CIDR
+  Public Subnet	NAT Gateway / ALB ENIs (optional)	10.0.1.0/24
+  Private-1	Lambda (Option 1) / EC2 (Option 2)	10.0.2.0/24
+  Private-2	EC2 (Option 2, Multi-AZ)	10.0.3.0/24
+Step 3: Create Route Tables
+  •	Public Route Table: associate public subnet, add route 0.0.0.0/0 → Internet Gateway
+  •	Private Route Table: associate private subnets, add route 0.0.0.0/0 → NAT Gateway (for outbound access)
+Step 4: Internet Gateway
+  •	Create and attach to VPC
+Step 5: NAT Gateway
+  •	Create in public subnet with Elastic IP
+  •	Private subnets route outbound traffic through NAT Gateway
+________________________________________
+
+2. Option 1 — Serverless Backend (Lambda + API Gateway)
+Components
+  •	AWS Lambda (private subnet)
+  •	API Gateway (public, Regional)
+  •	Security Group for Lambda
+
+Security Group Setup for Lambda
+  •	Inbound: None
+  •	Outbound: HTTPS (443) → 0.0.0.0/0
+  • Create inside the same VPC
+
+Lambda Setup
+  1.	Create Lambda function
+  2.	Enable VPC access
+  3.	Select private subnet and Lambda SG
+  4.	Deploy code
+
+API Gateway Setup
+  1.	Create API (Regional endpoint)
+  2.	Create resources and methods
+  3.	Integrate with Lambda
+  4.	Deploy API
+
+Request Flow
+Client → API Gateway → Lambda (Private Subnet) → Outbound Internet / AWS Services
+________________________________________
+
+3. Option 2 — Traditional Backend (EC2 + ALB + ASG + API Gateway via VPC Link)
+
+Components
+  •	API Gateway (Public)
+  •	ALB (Internal)
+  •	Auto Scaling Group (EC2 in private subnets)
+  •	Backend App (Node.js Express or Python FastAPI)
+
+Networking Setup
+  Subnet	Type	CIDR
+  Public	ALB ENIs / optional NAT	10.0.1.0/24
+  Private-1	EC2	10.0.2.0/24
+  Private-2	EC2	10.0.3.0/24
+
+Security Groups
+  ALB SG - Inbound: HTTP/HTTPS from API Gateway VPC Link - Outbound: Backend EC2 SG
+  Backend EC2 SG - Inbound: App port (3000 or 8000) from ALB SG - Outbound: Allow all
+
+Step-by-Step Deployment
+  1.	Backend App on EC2 (User Data)
+    •	Node.js or Python installation scripts
+    •	Health check endpoint /health
+    •	App endpoints /api/*
+
+  2.	Target Group
+    •	Protocol: HTTP
+    •	Port: 3000 (Node) / 8000 (Python)
+    •	Health check path: /health
+
+  3.	ALB
+    •	Scheme: Internal
+    •	Subnets: Private-1 & Private-2
+    •	Listener: HTTP 80 → Target Group
+
+  4.	Launch Template / ASG
+    •	AMI: Amazon Linux 2023
+    •	Instance type: t3.micro
+    • Subnet: Private-1 & Private-2
+    •	Security Group: Backend EC2 SG
+    •	User Data: backend install script
+    •	Desired: 2, Min: 1, Max: 4
+    •	Scaling Policy: CPU-based
+
+  5.	API Gateway → ALB Integration
+    •	Create VPC Link
+    •	REST API, Resource: /api
+    •	Method: ANY → VPC Link → ALB DNS
+    •	Path override: /api/{proxy}
+
+Request Flow
+Client → API Gateway → VPC Link → Internal ALB → Target Group → EC2 (ASG) → Response
+
+Production Hardening
+•	HTTPS listener on ALB
+•	ACM cert on API Gateway or ALB
+•	IAM role for EC2
+•	CloudWatch logs
+•	WAF on API Gateway
+•	Secrets Manager for configs
+________________________________________
+
+-> Option 1 (Serverless) is best for auto-scaling APIs and low operational overhead
+-> Option 2 (EC2 + ALB + ASG) is ideal for full control, long-running processes, or complex routing
+-> Lambda is never public; API Gateway is the public interface
+-> VPC Links are needed only for API Gateway → private HTTP resources (EC2/ECS/ALB)
+->Security groups enforce traffic between ALB and EC2 / Lambda and outbound access
